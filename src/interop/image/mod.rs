@@ -239,9 +239,10 @@ mod tests {
 
     #[test]
     fn test_reverse_conversion_rejects_non_compact_strides() {
-        let data = Box::new(vec![1u8, 2, 3]);
+        // Two RGB rows separated by three padding bytes.
+        let data = Box::new(vec![1u8, 2, 3, 0, 0, 0, 4, 5, 6]);
         let data_ptr = data.as_ptr() as *mut c_void;
-        let shape = [1, 1, 3];
+        let shape = [2, 1, 3];
         let strides = [6, 3, 1];
         let dlpack = make_test_tensor::<_, DLManagedTensor, 3>(
             data,
