@@ -6,6 +6,23 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.11.4 - 2026-12-11
+
+### 🐛 Fixes
+
+- Accept singleton strides and preserve allocation layout
+
+
+
+### 🌀 Miscellaneous
+
+- Use a genuinely noncompact layout ([#114](https://github.com/SunDoge/dlpark/pull/114))
+
+
+
+**Full Changelog**: <https://github.com/SunDoge/dlpark/compare/v0.11.3...v0.11.4>
+
+---
 ## 0.11.3 - 2026-11-26
 
 ### 📝 Documentation
