@@ -42,6 +42,7 @@ where
 }
 
 /// Returns whether strides describe compact row-major layout.
+/// Strides on axes of length one do not affect compactness.
 ///
 /// A null DLPack strides pointer is represented as `None` and accepted as
 /// compact for compatibility with pre-1.2 tensors. New tensors should store
@@ -61,7 +62,13 @@ pub fn is_compact_strides(shape: &[i64], strides: Option<&[i64]>) -> Result<bool
     if shape.contains(&0) {
         return Ok(true);
     }
-    Ok(strides == compact_strides(shape)?.as_slice())
+    let mut expected = 1i64;
+    let mut compact = true;
+    for (&dim, &stride) in shape.iter().zip(strides).rev() {
+        compact &= dim == 1 || stride == expected;
+        expected = expected.checked_mul(dim).ok_or(Error::NumElementsOverflow)?;
+    }
+    Ok(compact)
 }
 
 fn validate_shape_dimensions(shape: &[i64]) -> Result<(), Error> {

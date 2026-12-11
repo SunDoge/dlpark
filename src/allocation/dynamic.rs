@@ -18,12 +18,14 @@ impl<M: ManagedTensorBase> Allocation<M> {
         let parts = allocation_parts::<M>(extra)?;
         let managed = allocate::<M>(parts.layout);
 
+        // SAFETY: allocation_parts reserves aligned storage for the header and extras.
         unsafe {
             let base = managed.as_ptr().cast::<u8>();
-            base.add(parts.header)
-                .cast::<usize>()
-                .write(parts.layout.size());
+            let header = base.add(parts.header).cast::<Layout>();
             let extra_ptr = base.add(parts.extra).cast::<i64>();
+            debug_assert!(header.is_aligned());
+            debug_assert!(extra_ptr.is_aligned());
+            header.write(parts.layout);
             extra_ptr.write_bytes(0, extra);
             Ok(Self {
                 managed,
@@ -108,11 +110,15 @@ struct Parts {
     extra: usize,
 }
 
+fn header_layout<M>() -> Result<(Layout, usize), Error> {
+    Layout::new::<M>()
+        .extend(Layout::new::<Layout>())
+        .map_err(|_| Error::LayoutOverflow)
+}
+
 fn allocation_parts<M>(extra: usize) -> Result<Parts, Error> {
     let extra_layout = Layout::array::<i64>(extra).map_err(|_| Error::LayoutOverflow)?;
-    let (layout, header) = Layout::new::<M>()
-        .extend(Layout::new::<usize>())
-        .map_err(|_| Error::LayoutOverflow)?;
+    let (layout, header) = header_layout::<M>()?;
     let (layout, extra) = layout
         .extend(extra_layout)
         .map_err(|_| Error::LayoutOverflow)?;
@@ -131,13 +137,11 @@ where
     if managed.is_null() {
         return;
     }
+    let (_, offset) = header_layout::<M>().expect("layout checked at allocation");
+    // SAFETY: this deleter is installed only on initialized allocations of this
+    // type. The header stores the exact original Layout and the context is owned.
     unsafe {
-        let header = Layout::new::<M>().extend(Layout::new::<usize>()).unwrap().1;
-        let size = managed.cast::<u8>().add(header).cast::<usize>().read();
-        let align = align_of::<M>()
-            .max(align_of::<usize>())
-            .max(align_of::<i64>());
-        let layout = Layout::from_size_align_unchecked(size, align);
+        let layout = managed.cast::<u8>().add(offset).cast::<Layout>().read();
         C::drop_raw((*managed).manager_ctx());
         std::ptr::drop_in_place(managed);
         std::alloc::dealloc(managed.cast(), layout);

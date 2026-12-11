@@ -200,6 +200,26 @@ mod tests {
     }
 
     #[test]
+    fn cpu_slice_accepts_a_noncanonical_singleton_stride() {
+        let data = [1i32, 2, 3];
+        let shape = [3i64, 1];
+        let strides = [1i64, 3];
+        let tensor = DLTensor {
+            data: data.as_ptr().cast_mut().cast(),
+            device: DLDevice::CPU,
+            ndim: 2,
+            dtype: i32::DTYPE,
+            shape: shape.as_ptr().cast_mut(),
+            strides: strides.as_ptr().cast_mut(),
+            ..DLTensor::default()
+        };
+
+        // SAFETY: the descriptor borrows live arrays and addresses exactly data.
+        assert_eq!(unsafe { tensor.cpu_slice::<i32>() }.unwrap(), &data);
+        assert!(!is_compact_strides(&shape, Some(&[2, 3])).unwrap());
+    }
+
+    #[test]
     fn cpu_slice_rejects_non_compact_strides_but_pointer_is_available() {
         let data = [1i32, 2, 3, 4];
         let shape = [2i64, 2];
