@@ -62,13 +62,13 @@ For a one-shot capsule, return a managed tensor from a PyO3 function.
 This example also needs dlpark's `ndarray` feature and `ndarray = "0.17"`:
 
 ```rust
-use dlpark::{allocation::dynamic, ffi::DLManagedTensor, legacy};
+use dlpark::{allocation::Initialized, ffi::DLManagedTensor, legacy};
 use ndarray::arr1;
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 #[pyfunction]
 fn sample_tensor() -> PyResult<legacy::Dlpack> {
-    let initialized: dynamic::Initialized<DLManagedTensor> =
+    let initialized: Initialized<DLManagedTensor> =
         Box::new(arr1(&[1_i32, 2, 3]))
             .try_into()
             .map_err(|err: dlpark::metadata::Error| PyValueError::new_err(err.to_string()))?;

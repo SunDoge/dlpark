@@ -1,80 +1,99 @@
-//! Runtime-sized extra metadata allocation.
+//! Managed tensor allocation with caller-defined trailing storage.
 
 use super::{Error, allocate, empty_tensor};
 use crate::{Managed, ManagedTensorBase, OpaqueContext};
 use std::{alloc::Layout, mem::ManuallyDrop, ptr::NonNull};
 
-/// An uninitialized managed tensor allocation with dynamic extra capacity.
+pub use super::Initialized;
+
+/// A managed tensor and an uninitialized region described by the caller.
 pub struct Allocation<M> {
     managed: NonNull<M>,
-    extra: NonNull<i64>,
-    extra_len: usize,
+    extra: NonNull<u8>,
     layout: Layout,
 }
 
 impl<M: ManagedTensorBase> Allocation<M> {
-    /// Allocates storage for `M` and `extra` additional `i64` values.
-    pub fn allocate(extra: usize) -> Result<Self, Error> {
-        let parts = allocation_parts::<M>(extra)?;
-        let managed = allocate::<M>(parts.layout);
+    /// Allocates the descriptor and a region matching `extra` in a single block.
+    /// Use `Layout::new::<()>()` when no trailing storage is needed.
+    ///
+    /// # Errors
+    /// Returns [`Error::LayoutOverflow`] if the combined layout is too large.
+    #[inline]
+    pub fn allocate(extra: Layout) -> Result<Self, Error> {
+        // Borrowed metadata need only the descriptor. Its layout
+        // is known to the deleter, so there is no private size word to store.
+        let descriptor = Layout::new::<M>();
+        if extra.size() == 0 && extra.align() <= descriptor.align() {
+            let managed = allocate::<M>(descriptor);
+            return Ok(Self {
+                managed,
+                extra: managed.cast(),
+                layout: descriptor,
+            });
+        }
+        Self::with_header(extra)
+    }
 
-        // SAFETY: allocation_parts reserves aligned storage for the header and extras.
+    #[inline]
+    pub(crate) fn with_header(extra: Layout) -> Result<Self, Error> {
+        let (prefix, header) = header_layout::<M>()?;
+        let overaligned = extra.align() > prefix.align();
+        let prefix = if overaligned {
+            prefix
+                .extend(Layout::new::<usize>())
+                .map_err(|_| Error::LayoutOverflow)?
+                .0
+        } else {
+            prefix
+        };
+        let (layout, offset) = prefix.extend(extra).map_err(|_| Error::LayoutOverflow)?;
+        let managed = allocate::<M>(layout);
+        let base = managed.as_ptr().cast::<u8>();
+        // SAFETY: extend reserves an aligned size word and, only for over-aligned
+        // storage, a second word for the alignment. Both precede the user region.
         unsafe {
-            let base = managed.as_ptr().cast::<u8>();
-            let header = base.add(parts.header).cast::<Layout>();
-            let extra_ptr = base.add(parts.extra).cast::<i64>();
-            debug_assert!(header.is_aligned());
-            debug_assert!(extra_ptr.is_aligned());
-            header.write(parts.layout);
-            extra_ptr.write_bytes(0, extra);
+            let words = base.add(header).cast::<usize>();
+            words.write(layout.size());
+            if overaligned {
+                words.add(1).write(layout.align());
+            }
             Ok(Self {
                 managed,
-                extra: NonNull::new_unchecked(extra_ptr),
-                extra_len: extra,
-                layout: parts.layout,
+                extra: NonNull::new_unchecked(base.add(offset)),
+                layout,
             })
         }
     }
 
-    /// Returns the allocation-derived pointer without creating a temporary
-    /// mutable slice borrow that would narrow its provenance.
-    pub(crate) fn extra_ptr(&self) -> *mut i64 {
+    /// Base address of the uninitialized extra region, aligned as requested.
+    /// Offsets from `Layout::extend` are relative to this pointer. For a zero-size
+    /// region it must not be dereferenced. The region lives until the allocation
+    /// or its managed tensor is released. Values here are never dropped automatically.
+    pub fn extra_ptr(&self) -> *mut u8 {
         self.extra.as_ptr()
     }
 
-    /// Returns the zero-initialized extra metadata buffer.
-    pub fn extra_mut(&mut self) -> &mut [i64] {
-        unsafe { std::slice::from_raw_parts_mut(self.extra.as_ptr(), self.extra_len) }
-    }
-
-    /// Initializes the managed tensor and installs its context and deleter.
-    pub fn initialize<C: OpaqueContext>(
-        self,
-        ctx: C,
-        ndim: usize,
-    ) -> Result<Initialized<M>, Error> {
-        let ndim = i32::try_from(ndim).map_err(|_| Error::NdimOverflow { ndim })?;
-        Ok(self.initialize_validated(ctx, ndim))
-    }
-
-    pub(crate) fn initialize_validated<C: OpaqueContext>(
-        self,
-        ctx: C,
-        ndim: i32,
-    ) -> Initialized<M> {
+    /// Installs the owning context and deleter. The descriptor starts as a scalar
+    /// with null shape and strides. Set its fields before finishing.
+    #[inline]
+    pub fn initialize<C: OpaqueContext>(self, ctx: C) -> Initialized<M> {
+        let (prefix, _) = header_layout::<M>().expect("layout checked at allocation");
+        let deleter = if self.layout == Layout::new::<M>() {
+            drop_descriptor::<C, M>
+        } else if self.layout.align() > prefix.align() {
+            drop_allocation::<C, M, true>
+        } else {
+            drop_allocation::<C, M, false>
+        };
+        let descriptor = M::from_parts(empty_tensor(0), ctx.into_raw(), Some(deleter));
         let this = ManuallyDrop::new(self);
+        // SAFETY: the block begins with aligned space for M. Ownership passes
+        // exactly once to Managed and the deleter selected for this header.
         unsafe {
-            this.managed.as_ptr().write(M::from_parts(
-                empty_tensor(ndim),
-                ctx.into_raw(),
-                Some(drop_allocation::<C, M>),
-            ));
-            super::Initialized {
+            this.managed.as_ptr().write(descriptor);
+            Initialized {
                 managed: Managed::from_raw_unchecked(this.managed.as_ptr()),
-                storage: Metadata {
-                    extra: this.extra,
-                    extra_len: this.extra_len,
-                },
             }
         }
     }
@@ -82,54 +101,30 @@ impl<M: ManagedTensorBase> Allocation<M> {
 
 impl<M> Drop for Allocation<M> {
     fn drop(&mut self) {
+        // SAFETY: before initialization this handle uniquely owns the block.
         unsafe { std::alloc::dealloc(self.managed.as_ptr().cast(), self.layout) };
     }
 }
 
-/// Metadata retained by an initialized dynamically sized allocation.
-pub struct Metadata {
-    extra: NonNull<i64>,
-    extra_len: usize,
-}
-
-/// An initialized dynamically sized allocation.
-pub type Initialized<M> = super::Initialized<M, Metadata>;
-
-impl<M: ManagedTensorBase> super::Initialized<M, Metadata> {
-    /// Returns the extra metadata buffer.
-    pub fn extra_mut(&mut self) -> &mut [i64] {
-        unsafe {
-            std::slice::from_raw_parts_mut(self.storage.extra.as_ptr(), self.storage.extra_len)
-        }
-    }
-}
-
-struct Parts {
-    layout: Layout,
-    header: usize,
-    extra: usize,
-}
-
 fn header_layout<M>() -> Result<(Layout, usize), Error> {
     Layout::new::<M>()
-        .extend(Layout::new::<Layout>())
+        .extend(Layout::new::<usize>())
         .map_err(|_| Error::LayoutOverflow)
 }
 
-fn allocation_parts<M>(extra: usize) -> Result<Parts, Error> {
-    let extra_layout = Layout::array::<i64>(extra).map_err(|_| Error::LayoutOverflow)?;
-    let (layout, header) = header_layout::<M>()?;
-    let (layout, extra) = layout
-        .extend(extra_layout)
-        .map_err(|_| Error::LayoutOverflow)?;
-    Ok(Parts {
-        layout: layout.pad_to_align(),
-        header,
-        extra,
-    })
+unsafe extern "C" fn drop_descriptor<C: OpaqueContext, M: ManagedTensorBase>(managed: *mut M) {
+    if managed.is_null() {
+        return;
+    }
+    // SAFETY: only a descriptor allocated without trailing storage uses this deleter.
+    unsafe {
+        C::drop_raw((*managed).manager_ctx());
+        std::ptr::drop_in_place(managed);
+        std::alloc::dealloc(managed.cast(), Layout::new::<M>());
+    }
 }
 
-unsafe extern "C" fn drop_allocation<C, M>(managed: *mut M)
+unsafe extern "C" fn drop_allocation<C, M, const OVERALIGNED: bool>(managed: *mut M)
 where
     C: OpaqueContext,
     M: ManagedTensorBase,
@@ -137,11 +132,17 @@ where
     if managed.is_null() {
         return;
     }
-    let (_, offset) = header_layout::<M>().expect("layout checked at allocation");
-    // SAFETY: this deleter is installed only on initialized allocations of this
-    // type. The header stores the exact original Layout and the context is owned.
+    let (prefix, offset) = header_layout::<M>().expect("layout checked at allocation");
+    // SAFETY: initialize selects the deleter matching the private header.
+    // Its size and alignment survive mutations to the public descriptor.
     unsafe {
-        let layout = managed.cast::<u8>().add(offset).cast::<Layout>().read();
+        let words = managed.cast::<u8>().add(offset).cast::<usize>();
+        let align = if OVERALIGNED {
+            words.add(1).read()
+        } else {
+            prefix.align()
+        };
+        let layout = Layout::from_size_align(words.read(), align).expect("valid allocation layout");
         C::drop_raw((*managed).manager_ctx());
         std::ptr::drop_in_place(managed);
         std::alloc::dealloc(managed.cast(), layout);
@@ -167,61 +168,72 @@ mod tests {
     }
 
     #[test]
-    fn extra_buffer_can_hold_shape_and_strides() {
-        let mut allocation = Allocation::<DLManagedTensor>::allocate(4).unwrap();
-        allocation.extra_mut().copy_from_slice(&[2, 3, 3, 1]);
-        let mut initialized = allocation.initialize(Box::new(()), 2).unwrap();
-        let extra = initialized.extra_mut().as_mut_ptr();
-        initialized.tensor_mut().shape = extra;
-        initialized.tensor_mut().strides = unsafe { extra.add(2) };
-        initialized.set_dtype(crate::ffi::DLDataType::U8);
-        let tensor = unsafe { initialized.finish() };
-        assert_eq!(tensor.validate().unwrap().shape(), &[2, 3]);
-        assert_eq!(tensor.validate().unwrap().strides().unwrap(), &[3, 1]);
+    fn empty_storage_uses_only_the_descriptor() {
+        let allocation = Allocation::<DLManagedTensor>::allocate(Layout::new::<()>()).unwrap();
+        assert_eq!(allocation.layout, Layout::new::<DLManagedTensor>());
+        drop(allocation.initialize(Box::new(())));
     }
 
     #[test]
-    fn borrowed_shape_and_copied_strides_are_independent() {
-        let shape = [2_i64, 3];
-        let mut allocation = Allocation::<DLManagedTensor>::allocate(2).unwrap();
-        allocation.extra_mut().copy_from_slice(&[3, 1]);
-        let mut initialized = allocation.initialize(Box::new(()), 2).unwrap();
-        initialized.tensor_mut().shape = shape.as_ptr().cast_mut();
-        initialized.tensor_mut().strides = initialized.extra_mut().as_mut_ptr();
-        initialized.set_dtype(crate::ffi::DLDataType::U8);
-        let tensor = unsafe { initialized.finish() };
-        assert_eq!(tensor.validate().unwrap().shape(), &shape);
+    fn custom_storage_preserves_alignment_and_contents() {
+        for size in [0, 13] {
+            for align in [1, 8, 64, 4096] {
+                let layout = Layout::from_size_align(size, align).unwrap();
+                let allocation = Allocation::<DLManagedTensor>::allocate(layout).unwrap();
+                let ptr = allocation.extra_ptr();
+                assert_eq!(ptr.addr() % align, 0);
+                // SAFETY: the requested byte range is live across initialization.
+                unsafe { ptr.write_bytes(42, size) };
+                let initialized = allocation.initialize(Box::new(()));
+                assert_eq!(
+                    unsafe { std::slice::from_raw_parts(ptr, size) },
+                    vec![42; size]
+                );
+                drop(initialized);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_combined_layout_overflow() {
+        let layout = Layout::from_size_align(isize::MAX as usize, 1).unwrap();
+        assert!(matches!(
+            Allocation::<DLManagedTensor>::allocate(layout),
+            Err(Error::LayoutOverflow)
+        ));
     }
 
     #[test]
     fn initialization_paths_release_ownership() {
-        drop(Allocation::<DLManagedTensor>::allocate(3).unwrap());
+        drop(Allocation::<DLManagedTensor>::allocate(Layout::new::<()>()).unwrap());
 
         let drops = Arc::new(AtomicUsize::new(0));
         let context = Box::new(DropCounter(Arc::clone(&drops)));
-        let allocation = Allocation::<DLManagedTensor>::allocate(0).unwrap();
-        drop(allocation.initialize(context, 0).unwrap());
+        let allocation = Allocation::<DLManagedTensor>::allocate(Layout::new::<()>()).unwrap();
+        drop(allocation.initialize(context));
         assert_eq!(drops.load(Ordering::Relaxed), 1);
-
-        let context = Box::new(DropCounter(Arc::clone(&drops)));
-        let allocation = Allocation::<DLManagedTensor>::allocate(0).unwrap();
-        assert!(allocation.initialize(context, usize::MAX).is_err());
-        assert_eq!(drops.load(Ordering::Relaxed), 2);
     }
 
     #[test]
     fn deleter_ignores_public_ndim() {
-        let allocation = Allocation::<DLManagedTensor>::allocate(2).unwrap();
-        let initialized = allocation.initialize(Box::new(()), 1).unwrap();
-        let tensor = unsafe { initialized.finish() };
-        unsafe { (*tensor.as_ptr()).tensor_mut().ndim = i32::MAX };
-        drop(tensor);
+        for layout in [
+            Layout::new::<()>(),
+            Layout::new::<i64>(),
+            Layout::from_size_align(13, 64).unwrap(),
+        ] {
+            let allocation = Allocation::<DLManagedTensor>::allocate(layout).unwrap();
+            let initialized = allocation.initialize(Box::new(()));
+            let tensor = unsafe { initialized.finish() };
+            unsafe { (*tensor.as_ptr()).tensor_mut().ndim = i32::MAX };
+            drop(tensor);
+        }
     }
 
     #[test]
     fn versioned_flags_are_configurable() {
-        let allocation = Allocation::<DLManagedTensorVersioned>::allocate(0).unwrap();
-        let mut initialized = allocation.initialize(Box::new(()), 0).unwrap();
+        let allocation =
+            Allocation::<DLManagedTensorVersioned>::allocate(Layout::new::<()>()).unwrap();
+        let mut initialized = allocation.initialize(Box::new(()));
         initialized.set_flags(DlpackFlags::READ_ONLY).unwrap();
         assert_eq!(
             unsafe { initialized.finish() }.flags(),
@@ -231,8 +243,9 @@ mod tests {
 
     #[test]
     fn versioned_version_is_configurable() {
-        let allocation = Allocation::<DLManagedTensorVersioned>::allocate(0).unwrap();
-        let mut initialized = allocation.initialize(Box::new(()), 0).unwrap();
+        let allocation =
+            Allocation::<DLManagedTensorVersioned>::allocate(Layout::new::<()>()).unwrap();
+        let mut initialized = allocation.initialize(Box::new(()));
         let version = crate::ffi::DLPackVersion { major: 1, minor: 2 };
 
         initialized.set_version(version).unwrap();
@@ -246,8 +259,9 @@ mod tests {
 
     #[test]
     fn versioned_version_rejects_incompatible_major() {
-        let allocation = Allocation::<DLManagedTensorVersioned>::allocate(0).unwrap();
-        let mut initialized = allocation.initialize(Box::new(()), 0).unwrap();
+        let allocation =
+            Allocation::<DLManagedTensorVersioned>::allocate(Layout::new::<()>()).unwrap();
+        let mut initialized = allocation.initialize(Box::new(()));
         let version = crate::ffi::DLPackVersion {
             major: crate::ffi::DLPACK_MAJOR_VERSION + 1,
             minor: 0,

@@ -1,15 +1,15 @@
 //! Zero-copy HWC image interop for owned and borrowed `image` buffers.
 //!
-//! Boxed owned image buffers convert into [`crate::allocation::fixed::Initialized`] values with
+//! Boxed owned image buffers convert into [`crate::allocation::Initialized`] values with
 //! `IS_COPIED` unset. Reverse conversions validate an HWC
 //! compact layout before exposing the DLPack data as image storage.
 //!
 //! ```
-//! use dlpark::{Managed, TryFromDlpack, allocation::fixed, ffi::DLManagedTensorVersioned};
+//! use dlpark::{Managed, TryFromDlpack, allocation::Initialized, ffi::DLManagedTensorVersioned};
 //! use image::{ImageBuffer, Rgb};
 //!
 //! let image = ImageBuffer::<Rgb<u8>, _>::from_raw(1, 1, vec![10, 20, 30]).unwrap();
-//! let initialized: fixed::Initialized<DLManagedTensorVersioned, 3> = Box::new(image).try_into()?;
+//! let initialized: Initialized<DLManagedTensorVersioned> = Box::new(image).try_into()?;
 //! let dlpack: Managed<DLManagedTensorVersioned> =
 //!     unsafe { initialized.finish() };
 //! let image = unsafe { ImageBuffer::<Rgb<u8>, &[u8]>::try_from_dlpack(&dlpack, ())? };
@@ -95,7 +95,7 @@ pub enum Error {
 
 #[cfg(test)]
 use crate::{
-    DlpackElement, DlpackFlags, ManagedTensorBase, TryFromDlpack, allocation::fixed, ffi::DLDevice,
+    DlpackElement, DlpackFlags, ManagedTensorBase, TryFromDlpack, allocation::Initialized, ffi::DLDevice,
     metadata::Fixed,
 };
 #[cfg(test)]
@@ -120,7 +120,7 @@ mod tests {
         img: ImageBuffer<Rgb<u8>, Vec<u8>>,
         flags: DlpackFlags,
     ) -> Managed<M> {
-        let mut initialized: fixed::Initialized<M, 3> = Box::new(img).try_into().unwrap();
+        let mut initialized: Initialized<M> = Box::new(img).try_into().unwrap();
         unsafe { initialized.set_flags_unchecked(flags) };
         unsafe { initialized.finish() }
     }
