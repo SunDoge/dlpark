@@ -1,21 +1,20 @@
 //! Shape and stride metadata composed with managed tensor allocations.
 //!
-//! [`Fixed`](crate::metadata::Fixed) composes compile-time-rank shape and strides;
-//! [`Dynamic`](crate::metadata::Dynamic) composes runtime-rank shape and strides.
+//! [`Dynamic`] accepts arrays and slices. `Fixed` is an alias.
 //! The standard constructors copy values into the managed allocation. The
 //! explicitly named `borrowed` constructors retain caller-owned `i64` storage
 //! and therefore require unsafe `prepare_unchecked`: those arrays must outlive
-//! the managed tensor. [`Copied`](crate::metadata::Copied) and
-//! [`Borrowed`](crate::metadata::Borrowed) remain available with
+//! the managed tensor. [`Copied`] and
+//! [`Borrowed`] remain available with
 //! `with_storage` for mixed or otherwise explicit storage policies.
 //!
-//! `prepare()` returns a versioned `PreparedFixed` / `PreparedDynamic`; calling
+//! `prepare()` returns a versioned `PreparedDynamic`; calling
 //! `initialize(ctx)` on it installs the context and deleter and returns an
 //! [`crate::allocation::Initialized`]. Use `prepare_as::<M>()` when selecting
 //! an ABI explicitly. Copied input accepts any integer element
 //! implementing `TryInto<i64>` (not just `i64`); an `i64` source takes a
 //! `TypeId` fast path through `ptr::copy_nonoverlapping`.
-//! [`Dynamic::compact`](crate::metadata::Dynamic::compact) computes and stores
+//! [`Dynamic::compact`] computes and stores
 //! explicit row-major strides, as required of non-scalar DLPack v1.2+ tensors.
 //!
 //! ## Export an owned CPU buffer
@@ -44,11 +43,12 @@
 
 use snafu::Snafu;
 mod dynamic;
+#[cfg(test)]
 mod fixed;
 mod storage;
 
+pub use dynamic::Dynamic as Fixed;
 pub use dynamic::{Compact, Dynamic, PreparedDynamic};
-pub use fixed::{Fixed, PreparedFixed};
 pub use storage::{Borrowed, Copied};
 
 /// Errors raised while composing shape and stride metadata with an allocation.

@@ -29,9 +29,16 @@ the caller must still establish exclusive access.
 Production has three stages: metadata preparation, initialization with an
 owning context, and completion of scalar fields.
 
-`metadata::Fixed` handles compile-time rank and `metadata::Dynamic` handles
-runtime rank. Dynamic metadata accepts arrays, array references, slices, vectors,
-and boxed slices, inferring their integer element types. Their standard
+Pass a `std::alloc::Layout` to `allocation::Allocation::<M>::allocate` to
+reserve arbitrary trailing storage. Compose regions with `Layout::extend`
+and apply its byte offsets to `extra_ptr()`. Initialize each region before
+reading it. After `initialize(owner)`, set rank and metadata pointers through
+`tensor_mut()`. The deleter frees the block as raw memory, so keep resources
+that need destructors in the owning context.
+
+For existing values, `metadata::Dynamic` (also available as `metadata::Fixed`)
+accepts arrays, array references, slices, vectors,
+and boxed slices, inferring their integer element types. Its standard
 constructors copy shape and stride values into the
 managed allocation. The explicitly named `borrowed` constructors avoid that
 copy but require `prepare_unchecked` because the referenced arrays must outlive
