@@ -6,6 +6,17 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-28
+
+### 🏗️ Breaking changes
+
+- Unify managed tensor allocation around std::alloc::Layout ([#116](https://github.com/SunDoge/dlpark/pull/116))
+  - **BREAKING**: unify managed tensor allocation around std::alloc::Layout
+
+
+**Full Changelog**: <https://github.com/SunDoge/dlpark/compare/v0.11.4...v0.12.0>
+
+---
 ## 0.11.4 - 2026-12-11
 
 ### 🐛 Fixes
