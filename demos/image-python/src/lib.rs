@@ -1,6 +1,6 @@
 use dlpark::{
     Managed, ManagedTensorBase, TryFromDlpack,
-    allocation::fixed,
+    allocation::Initialized,
     ffi::DLManagedTensorVersioned,
     python::{ImportedDlpack, from_dlpack},
     versioned,
@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 fn read_image(filename: &str) -> PyResult<versioned::Dlpack> {
     let img = image::open(filename).map_err(|err| PyIOError::new_err(err.to_string()))?;
     let rgb_img = img.to_rgb8();
-    let initialized: fixed::Initialized<DLManagedTensorVersioned, 3> = Box::new(rgb_img)
+    let initialized: Initialized<DLManagedTensorVersioned> = Box::new(rgb_img)
         .try_into()
         .map_err(|err: dlpark::metadata::Error| PyValueError::new_err(err.to_string()))?;
     Ok(unsafe { initialized.finish() })

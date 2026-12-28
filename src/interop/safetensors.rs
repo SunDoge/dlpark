@@ -1,9 +1,9 @@
 //! Zero-copy interoperability with the safetensors file format.
 //!
-//! [`SafeTensorFile`](crate::interop::safetensors::SafeTensorFile) owns either in-memory file bytes or a read-only memory
+//! [`SafeTensorFile`] owns either in-memory file bytes or a read-only memory
 //! map. Each exported DLPack tensor retains the shared file owner and carries
-//! [`DlpackFlags::READ_ONLY`](crate::DlpackFlags::READ_ONLY).
-//! [`DlpackView`](crate::interop::safetensors::DlpackView) provides the reverse direction:
+//! [`DlpackFlags::READ_ONLY`].
+//! [`DlpackView`] provides the reverse direction:
 //! a compact CPU DLPack tensor can be passed directly to
 //! [`::safetensors::serialize`] or [`::safetensors::serialize_to_file`].
 

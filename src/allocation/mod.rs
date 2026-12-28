@@ -1,53 +1,61 @@
-//! Low-level allocation of managed tensors with writable metadata storage.
+//! Allocate a managed tensor and caller-defined storage in one block.
 //!
-//! A producer allocates a managed tensor together with its shape and strides
-//! storage, installs an owning context and deleter, writes the scalar tensor
-//! fields, then finishes. The flow is:
+//! Pass a [`std::alloc::Layout`] describing only the extra region. Use
+//! [`Allocation::extra_ptr`] as the base for its field offsets. For ordinary
+//! shape and stride arrays, [`crate::metadata`] handles these steps for you.
 //!
-//! 1. [`fixed::Allocation`] (compile-time rank) or [`dynamic::Allocation`]
-//!    (runtime rank) allocates the managed tensor header plus metadata
-//!    storage. [`fixed::Storage`] selects between inline `[i64; N]` storage
-//!    ([`fixed::Copied`]) and no inline storage ([`fixed::Borrowed`]); the
-//!    dynamic allocation stores shape and strides in a trailing `i64` buffer.
-//! 2. `initialize(ctx)` installs the owning context and deleter and returns
-//!    an [`Initialized`] handle.
-//! 3. [`Initialized`] setters write the data pointer, device, dtype, byte
-//!    offset, and flags; [`Initialized::finish`] returns the owning
-//!    [`Managed<M>`](crate::Managed), consuming the allocation.
+//! ```
+//! use dlpark::{allocation::Allocation, ffi::{DLDataType, DLDevice, DLManagedTensorVersioned}};
+//! use std::alloc::Layout;
 //!
-//! The [`crate::metadata`] helpers drive steps 1–2 from shape and strides
-//! values; interop producers drive them from a boxed container, which also
-//! serves as the owning context.
+//! let array = Layout::array::<i64>(2)?;
+//! let (layout, offset) = array.extend(array)?;
+//! let allocation = Allocation::<DLManagedTensorVersioned>::allocate(layout)?;
+//! let shape = allocation.extra_ptr().cast::<i64>();
+//! let strides = allocation.extra_ptr().wrapping_add(offset).cast::<i64>();
+//! // SAFETY: the layout reserves two aligned, disjoint pairs of i64 values.
+//! unsafe {
+//!     shape.cast::<[i64; 2]>().write([2, 3]);
+//!     strides.cast::<[i64; 2]>().write([3, 1]);
+//! }
+//! let mut data = vec![0_f32; 6];
+//! let ptr = data.as_mut_ptr().cast();
+//! let mut initialized = allocation.initialize(Box::new(data));
+//! let tensor = initialized.tensor_mut();
+//! tensor.ndim = 2;
+//! tensor.shape = shape;
+//! tensor.strides = strides;
+//! initialized.set_data(ptr).set_device(DLDevice::CPU).set_dtype(DLDataType::F32);
+//! // SAFETY: the context owns all six elements and the inline arrays live with the tensor.
+//! let tensor = unsafe { initialized.finish() };
+//! assert_eq!(tensor.validate()?.shape(), &[2, 3]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use snafu::Snafu;
 use std::{alloc::Layout, ptr::NonNull};
 
 pub mod dynamic;
-pub mod fixed;
+pub use dynamic::Allocation;
+
+#[cfg(test)]
+pub(crate) mod fixed;
 
 /// Errors raised while allocating a managed tensor.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum Error {
-    /// The dimension count exceeds `i32::MAX`.
-    #[snafu(display("dimension count ({ndim}) exceeds i32::MAX"))]
-    NdimOverflow {
-        /// The offending dimension count.
-        ndim: usize,
-    },
-
     /// The managed tensor allocation layout overflows `usize`.
     #[snafu(display("managed tensor allocation layout overflows usize"))]
     LayoutOverflow,
 }
 
 /// An initialized managed tensor paired with allocation-specific metadata.
-pub struct Initialized<M: crate::ManagedTensorBase, Storage> {
+pub struct Initialized<M: crate::ManagedTensorBase> {
     pub(super) managed: crate::Managed<M>,
-    pub(super) storage: Storage,
 }
 
-impl<M: crate::ManagedTensorBase, Storage> Initialized<M, Storage> {
+impl<M: crate::ManagedTensorBase> Initialized<M> {
     /// Returns the embedded descriptor for low-level initialization.
     pub fn tensor_mut(&mut self) -> &mut crate::ffi::DLTensor {
         unsafe { (&mut *self.managed.as_ptr()).tensor_mut() }
@@ -120,7 +128,7 @@ impl<M: crate::ManagedTensorBase, Storage> Initialized<M, Storage> {
     }
 }
 
-impl<Storage> Initialized<crate::ffi::DLManagedTensorVersioned, Storage> {
+impl Initialized<crate::ffi::DLManagedTensorVersioned> {
     /// Returns the version declared by the initialized managed tensor.
     pub fn version(&self) -> crate::ffi::DLPackVersion {
         unsafe { (*self.managed.as_ptr()).version }

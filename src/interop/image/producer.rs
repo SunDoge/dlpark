@@ -1,5 +1,5 @@
 use crate::{
-    DlpackElement, ManagedTensorBase, allocation::fixed, ffi::DLDevice, metadata::Fixed,
+    DlpackElement, ManagedTensorBase, allocation::Initialized, ffi::DLDevice, metadata::Fixed,
     tensor::compact_strides_array,
 };
 use image::{ImageBuffer, Pixel};
@@ -9,7 +9,7 @@ use std::os::raw::c_void;
 ///
 /// The pixel allocation is reused without copying and exported as compact HWC
 /// data. Moving the image transfers ownership without copying its pixel data.
-impl<P, M> TryFrom<Box<ImageBuffer<P, Vec<P::Subpixel>>>> for fixed::Initialized<M, 3>
+impl<P, M> TryFrom<Box<ImageBuffer<P, Vec<P::Subpixel>>>> for Initialized<M>
 where
     P: Pixel + Send,
     P::Subpixel: DlpackElement + Send,

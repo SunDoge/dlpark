@@ -76,9 +76,9 @@ impl<'a> Dynamic<Borrowed<&'a [i64]>, Compact> {
 /// A dynamic allocation whose shape and strides values have been prepared.
 pub struct PreparedDynamic<M: ManagedTensorBase> {
     allocation: dynamic::Allocation<M>,
+    ndim: i32,
     shape: *mut i64,
     strides: *mut i64,
-    ndim: i32,
 }
 
 impl<M: ManagedTensorBase> PreparedDynamic<M> {
@@ -86,15 +86,29 @@ impl<M: ManagedTensorBase> PreparedDynamic<M> {
     pub fn initialize<C: OpaqueContext>(self, ctx: C) -> dynamic::Initialized<M> {
         let Self {
             allocation,
+            ndim,
             shape,
             strides,
-            ndim,
         } = self;
-        let mut initialized = allocation.initialize_validated(ctx, ndim);
+        let mut initialized = allocation.initialize(ctx);
+        initialized.tensor_mut().ndim = ndim;
         initialized.tensor_mut().shape = shape;
         initialized.tensor_mut().strides = strides;
         initialized
     }
+}
+
+// Inline arrays are consecutive i64 elements. Borrowed parts consume no space.
+fn allocate_metadata<M: ManagedTensorBase>(
+    shape_len: usize,
+    strides_len: usize,
+) -> Result<allocation::Allocation<M>, Error> {
+    let count = shape_len
+        .checked_add(strides_len)
+        .ok_or(allocation::Error::LayoutOverflow)?;
+    let layout =
+        std::alloc::Layout::array::<i64>(count).map_err(|_| allocation::Error::LayoutOverflow)?;
+    Ok(allocation::Allocation::with_header(layout)?)
 }
 
 /// Input values used by runtime-rank metadata.
@@ -151,6 +165,18 @@ where
     }
 }
 
+impl<const N: usize> DynamicPart for Borrowed<&[i64; N]> {
+    type Item = i64;
+
+    fn values(&self) -> &[i64] {
+        self.0
+    }
+
+    fn is_borrowed(&self) -> bool {
+        true
+    }
+}
+
 impl DynamicPart for Borrowed<&[i64]> {
     type Item = i64;
 
@@ -168,6 +194,7 @@ where
     Shape: DynamicPart,
     Strides: DynamicPart,
 {
+    #[inline]
     fn prepare_inner<M>(self) -> Result<PreparedDynamic<M>, Error>
     where
         M: ManagedTensorBase,
@@ -185,17 +212,23 @@ where
             source,
         })?;
 
-        let shape_extra = usize::from(!self.shape.is_borrowed())
-            .checked_mul(shape_len)
-            .ok_or(allocation::Error::LayoutOverflow)?;
-        let strides_extra = usize::from(!self.strides.is_borrowed())
-            .checked_mul(strides_len)
-            .ok_or(allocation::Error::LayoutOverflow)?;
-        let extra = shape_extra
-            .checked_add(strides_extra)
-            .ok_or(allocation::Error::LayoutOverflow)?;
-        let allocation = dynamic::Allocation::<M>::allocate(extra)?;
-        let extra = allocation.extra_ptr();
+        let inline_shape = if self.shape.is_borrowed() {
+            0
+        } else {
+            shape_len
+        };
+        let inline_strides = if self.strides.is_borrowed() {
+            0
+        } else {
+            strides_len
+        };
+        let allocation = if self.shape.is_borrowed() && self.strides.is_borrowed() {
+            allocation::Allocation::<M>::allocate(std::alloc::Layout::new::<[i64; 0]>())?
+        } else {
+            allocate_metadata::<M>(inline_shape, inline_strides)?
+        };
+        let extra = allocation.extra_ptr().cast::<i64>();
+        let strides_ptr = extra.wrapping_add(inline_shape);
 
         // Storage selection is a value, not another policy trait. The concrete
         // input implementations return constants, allowing optimized builds to
@@ -205,7 +238,7 @@ where
         let strides = unsafe {
             write_dynamic(
                 self.strides.values(),
-                extra.add(shape_extra),
+                strides_ptr,
                 self.strides.is_borrowed(),
             )
         }
@@ -213,9 +246,9 @@ where
 
         Ok(PreparedDynamic {
             allocation,
+            ndim,
             shape,
             strides,
-            ndim,
         })
     }
 
@@ -258,17 +291,18 @@ where
             ndim: shape_len,
             source,
         })?;
-        let shape_extra = usize::from(!self.shape.is_borrowed())
-            .checked_mul(shape_len)
-            .ok_or(allocation::Error::LayoutOverflow)?;
-        let extra_len = shape_extra
-            .checked_add(shape_len)
-            .ok_or(allocation::Error::LayoutOverflow)?;
-        let allocation = dynamic::Allocation::<M>::allocate(extra_len)?;
-        let extra = allocation.extra_ptr();
+        let inline_shape = if self.shape.is_borrowed() {
+            0
+        } else {
+            shape_len
+        };
+        let inline_strides = shape_len;
+        let allocation = allocate_metadata::<M>(inline_shape, inline_strides)?;
+        let extra = allocation.extra_ptr().cast::<i64>();
+        let strides_ptr = extra.wrapping_add(inline_shape);
         let shape = unsafe { write_dynamic(self.shape.values(), extra, self.shape.is_borrowed()) }
             .map_err(|axis| Error::ShapeValueOverflow { axis })?;
-        let strides = unsafe { extra.add(shape_extra) };
+        let strides = strides_ptr;
 
         let shape_values = unsafe { std::slice::from_raw_parts(shape, shape_len) };
         let mut stride = 1_i64;
@@ -288,13 +322,13 @@ where
 
         Ok(PreparedDynamic {
             allocation,
+            ndim,
             shape,
             strides: if shape_len == 0 {
                 std::ptr::null_mut()
             } else {
                 strides
             },
-            ndim,
         })
     }
 
@@ -427,8 +461,6 @@ mod tests {
                     .unwrap()
             };
             let mut initialized = prepared.initialize(Box::new(()));
-            // Only shape is copied into the trailing metadata allocation.
-            assert_eq!(initialized.extra_mut(), &shape);
             let mut data = [0_u8; 6];
             initialized
                 .set_dtype(crate::ffi::DLDataType::U8)
@@ -449,16 +481,21 @@ mod tests {
     fn arrays_and_array_references_infer_element_types() {
         let shape = [2_u32, 3];
         let strides = [3_isize, 1];
-        let mut copied = Dynamic::new(shape, strides)
+        let copied = Dynamic::new(shape, strides)
             .initialize(Box::new(()))
             .unwrap();
-        assert_eq!(copied.extra_mut(), &[2, 3, 3, 1]);
-        let mut referenced = Dynamic::new(&shape, &strides)
+        let referenced = Dynamic::new(&shape, &strides)
             .initialize(Box::new(()))
             .unwrap();
-        assert_eq!(referenced.extra_mut(), &[2, 3, 3, 1]);
-        let mut compact = Dynamic::compact(&shape).initialize(Box::new(())).unwrap();
-        assert_eq!(compact.extra_mut(), &[2, 3, 3, 1]);
+        let compact = Dynamic::compact(&shape).initialize(Box::new(())).unwrap();
+        for mut initialized in [copied, referenced, compact] {
+            let tensor = initialized.tensor_mut();
+            // SAFETY: all three constructors copied both arrays into the live allocation.
+            unsafe {
+                assert_eq!(std::slice::from_raw_parts(tensor.shape, 2), &[2, 3]);
+                assert_eq!(std::slice::from_raw_parts(tensor.strides, 2), &[3, 1]);
+            }
+        }
     }
 
     #[test]
@@ -496,9 +533,8 @@ mod tests {
                 .prepare_unchecked_as::<DLManagedTensor>()
                 .unwrap()
         };
+        let copied_strides = prepared.allocation.extra_ptr().cast::<i64>();
         let mut initialized = prepared.initialize(Box::new(()));
-        assert_eq!(initialized.extra_mut(), &[3, 1]);
-        let copied_strides = initialized.extra_mut().as_ptr();
         initialized.set_dtype(crate::ffi::DLDataType::U8);
         let tensor = unsafe { initialized.finish() };
 
@@ -520,7 +556,7 @@ mod tests {
                 .unwrap()
         };
         let mut initialized = prepared.initialize(Box::new(()));
-        assert!(initialized.extra_mut().is_empty());
+
         initialized.set_dtype(crate::ffi::DLDataType::U8);
         let tensor = unsafe { initialized.finish() };
 

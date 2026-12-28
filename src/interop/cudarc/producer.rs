@@ -1,7 +1,7 @@
 use super::Error;
 use crate::{
     DlpackElement, ManagedTensorBase,
-    allocation::{dynamic, fixed},
+    allocation::Initialized,
     ffi::DLDevice,
     metadata::{Dynamic, Fixed},
 };
@@ -42,7 +42,7 @@ impl<I> CudaDlpackExport<I> {
 }
 
 impl<T: DlpackElement, M: ManagedTensorBase> TryFrom<Box<CudaSlice<T>>>
-    for CudaDlpackExport<fixed::Initialized<M, 1>>
+    for CudaDlpackExport<Initialized<M>>
 {
     type Error = Error;
 
@@ -95,7 +95,7 @@ pub fn from_cuda_slice<T: DlpackElement, M: ManagedTensorBase>(
     slice: Box<CudaSlice<T>>,
     shape: &[i64],
     strides: &[i64],
-) -> Result<CudaDlpackExport<dynamic::Initialized<M>>, Error> {
+) -> Result<CudaDlpackExport<Initialized<M>>, Error> {
     validate_strided_span(shape, strides, slice.len())?;
     let device_id = i32::try_from(slice.ordinal()).map_err(|source| Error::DeviceIdOverflow {
         ordinal: slice.ordinal(),

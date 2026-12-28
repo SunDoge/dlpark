@@ -17,10 +17,10 @@
 //! ```
 //! # #[cfg(feature = "ndarray")]
 //! # {
-//! use dlpark::{DlpackFlags, allocation::dynamic, ffi::DLManagedTensorVersioned, versioned};
+//! use dlpark::{DlpackFlags, allocation::Initialized, ffi::DLManagedTensorVersioned, versioned};
 //! use ndarray::arr1;
 //!
-//! let mut initialized: dynamic::Initialized<DLManagedTensorVersioned> =
+//! let mut initialized: Initialized<DLManagedTensorVersioned> =
 //!     Box::new(arr1(&[1_i32, 2, 3])).try_into().unwrap();
 //! initialized.set_flags(DlpackFlags::READ_ONLY).unwrap();
 //! // SAFETY: the ndarray adapter supplies the descriptor and owns the array.

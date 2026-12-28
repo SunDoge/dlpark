@@ -6,7 +6,7 @@
 //! # `CudaSlice<T>` to initialized allocation
 //!
 //! `TryFrom<Box<CudaSlice<T>>>` produces a
-//! [`CudaDlpackExport`](crate::interop::cudarc::CudaDlpackExport) containing a
+//! [`CudaDlpackExport`] containing a
 //! contiguous 1-D tensor with shape `[slice.len()]`, strides `[1]`, and its
 //! current work stream. Use
 //! [`crate::interop::cudarc::from_cuda_slice`] for a higher-rank layout. The slice is stored as the
@@ -58,7 +58,7 @@
 //! on the slice's stream via
 //! `DevicePtr::device_ptr` before capturing the pointer. The consumer must
 //! either use that stream or establish that the data is ready on another one.
-//! Import takes an explicit [`CudaImport`](crate::interop::cudarc::CudaImport)
+//! Import takes an explicit [`CudaImport`]
 //! and adopts its ready stream without creating another CUDA context or
 //! inserting hidden synchronization.
 
@@ -257,7 +257,7 @@ mod tests {
         let slice: CudaSlice<i32> = producer_stream.clone_htod(&data).expect("htod copy");
 
         let export: CudaDlpackExport<
-            crate::allocation::fixed::Initialized<DLManagedTensorVersioned, 1>,
+            crate::allocation::Initialized<DLManagedTensorVersioned>,
         > = Box::new(slice).try_into().expect("producer");
         assert!(
             Arc::ptr_eq(export.current_stream(), &producer_stream),

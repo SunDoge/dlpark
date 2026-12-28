@@ -35,11 +35,11 @@ cargo add ndarray@0.17
 ```
 
 ```rust
-use dlpark::{allocation::dynamic, ffi::DLManagedTensorVersioned, versioned};
+use dlpark::{allocation::Initialized, ffi::DLManagedTensorVersioned, versioned};
 use ndarray::arr2;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let initialized: dynamic::Initialized<DLManagedTensorVersioned> =
+    let initialized: Initialized<DLManagedTensorVersioned> =
         Box::new(arr2(&[[1_i32, 2, 3], [4, 5, 6]])).try_into()?;
     // SAFETY: the ndarray adapter supplies the descriptor and its owner.
     // No fields have been overridden.
